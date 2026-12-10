@@ -1,0 +1,219 @@
+<?php
+/**
+ * search_rides.php
+ * Allows users to search upcoming available rides by source, destination, and/or date.
+ * Uses LIKE with mysqli prepared statements, hides past/full rides,
+ * disables booking on the logged-in user's own rides, and sorts by date & time ASC.
+ */
+
+require_once __DIR__ . '/config/db.php';
+
+$page_title = 'Search Rides';
+$current_user_id = isset($_SESSION['user_id']) ? (int)$_SESSION['user_id'] : 0;
+
+$source = trim($_GET['source'] ?? '');
+$destination = trim($_GET['destination'] ?? '');
+$ride_date = trim($_GET['ride_date'] ?? '');
+$is_search_submitted = isset($_GET['searched']);
+$search_error = '';
+$rides = [];
+
+// When search form is submitted, require at least one field to be filled
+if ($is_search_submitted && $source === '' && $destination === '' && $ride_date === '') {
+    $search_error = 'Please fill in at least one search field (Source, Destination, or Date).';
+} else {
+    // Always exclude past-dated rides and rides with 0 seats
+    $where_clauses = [
+        '(r.ride_date > CURDATE() OR (r.ride_date = CURDATE() AND r.ride_time >= CURTIME()))',
+        'r.seats_available > 0',
+    ];
+    $types = '';
+    $params = [];
+
+    if ($source !== '') {
+        $where_clauses[] = 'r.source LIKE ?';
+        $types .= 's';
+        $params[] = '%' . $source . '%';
+    }
+
+    if ($destination !== '') {
+        $where_clauses[] = 'r.destination LIKE ?';
+        $types .= 's';
+        $params[] = '%' . $destination . '%';
+    }
+
+    if ($ride_date !== '') {
+        $date_obj = DateTime::createFromFormat('Y-m-d', $ride_date);
+        if (!$date_obj || $date_obj->format('Y-m-d') !== $ride_date) {
+            $search_error = 'Please enter a valid date.';
+        } else {
+            $where_clauses[] = 'r.ride_date = ?';
+            $types .= 's';
+            $params[] = $ride_date;
+        }
+    }
+
+    if ($search_error === '') {
+        $sql = 'SELECT r.id, r.driver_id, r.source, r.destination, r.ride_date, r.ride_time,
+                       r.seats_available, r.price, r.car_details, u.name AS driver_name,
+                       (SELECT COALESCE(AVG(rv.rating), 0)
+                        FROM reviews rv
+                        INNER JOIN rides r2 ON rv.ride_id = r2.id
+                        WHERE r2.driver_id = r.driver_id) AS driver_avg_rating,
+                       (SELECT COUNT(*)
+                        FROM reviews rv
+                        INNER JOIN rides r2 ON rv.ride_id = r2.id
+                        WHERE r2.driver_id = r.driver_id) AS driver_review_count
+                FROM rides r
+                INNER JOIN users u ON r.driver_id = u.id
+                WHERE ' . implode(' AND ', $where_clauses) . '
+                ORDER BY r.ride_date ASC, r.ride_time ASC';
+
+        $stmt = mysqli_prepare($conn, $sql);
+        if ($types !== '') {
+            mysqli_stmt_bind_param($stmt, $types, ...$params);
+        }
+        mysqli_stmt_execute($stmt);
+        $rides = mysqli_fetch_all(mysqli_stmt_get_result($stmt), MYSQLI_ASSOC);
+        mysqli_stmt_close($stmt);
+    }
+}
+
+include __DIR__ . '/includes/header.php';
+?>
+
+<div class="mb-4">
+    <h2 class="fw-bold mb-1">Search Rides</h2>
+    <p class="text-muted mb-0">Find upcoming rides matching your route or travel date.</p>
+</div>
+
+<!-- Search Form -->
+<div class="card shadow-sm mb-4">
+    <div class="card-body p-4">
+        <div id="searchClientError" class="alert alert-danger <?php echo $search_error !== '' ? '' : 'd-none'; ?>">
+            <?php echo e($search_error); ?>
+        </div>
+
+        <form id="searchForm" action="search_rides.php" method="GET" class="row g-3 align-items-end">
+            <input type="hidden" name="searched" value="1">
+
+            <div class="col-md-4">
+                <label for="source" class="form-label fw-semibold">Source</label>
+                <input type="text" class="form-control" id="source" name="source"
+                       value="<?php echo e($source); ?>" placeholder="e.g. Pune">
+            </div>
+
+            <div class="col-md-4">
+                <label for="destination" class="form-label fw-semibold">Destination</label>
+                <input type="text" class="form-control" id="destination" name="destination"
+                       value="<?php echo e($destination); ?>" placeholder="e.g. Hinjewadi">
+            </div>
+
+            <div class="col-md-2">
+                <label for="ride_date" class="form-label fw-semibold">Date</label>
+                <input type="date" class="form-control" id="ride_date" name="ride_date"
+                       value="<?php echo e($ride_date); ?>" min="<?php echo date('Y-m-d'); ?>">
+            </div>
+
+            <div class="col-md-2 d-flex gap-2">
+                <button type="submit" class="btn btn-primary w-100 fw-semibold">
+                    <i class="bi bi-search me-1"></i>Search
+                </button>
+                <a href="search_rides.php" class="btn btn-outline-secondary" title="Clear Filters">
+                    <i class="bi bi-x-lg"></i>
+                </a>
+            </div>
+        </form>
+        <div class="form-text mt-2">Enter at least one field (Source, Destination, or Date) to filter rides.</div>
+    </div>
+</div>
+
+<!-- Search Results -->
+<?php if ($search_error === ''): ?>
+    <?php if (empty($rides)): ?>
+        <div class="card shadow-sm">
+            <div class="card-body text-center py-5">
+                <i class="bi bi-search fs-1 text-muted mb-3 d-block"></i>
+                <h5>No rides found</h5>
+                <p class="text-muted mb-0">
+                    Try adjusting your source, destination, or travel date to see more upcoming rides.
+                </p>
+            </div>
+        </div>
+    <?php else: ?>
+        <p class="text-muted small mb-3">
+            Showing <strong><?php echo e(count($rides)); ?></strong> upcoming available ride(s), sorted by earliest departure.
+        </p>
+
+        <div class="row g-3">
+            <?php foreach ($rides as $ride): ?>
+                <?php
+                    $is_own_ride = ($current_user_id > 0 && (int)$ride['driver_id'] === $current_user_id);
+                ?>
+                <div class="col-md-6 col-lg-4">
+                    <div class="card feature-card shadow-sm h-100">
+                        <div class="card-body d-flex flex-column p-4">
+                            <div class="d-flex justify-content-between align-items-start mb-2">
+                                <h5 class="fw-bold text-primary mb-0">
+                                    <?php echo e($ride['source']); ?> &rarr; <?php echo e($ride['destination']); ?>
+                                </h5>
+                                <span class="fs-5 fw-bold text-success ms-2">
+                                    &#8377;<?php echo e(number_format((float)$ride['price'], 2)); ?>
+                                </span>
+                            </div>
+
+                            <p class="text-muted small mb-3">
+                                <i class="bi bi-calendar-event me-1"></i><?php echo e(date('d M Y', strtotime($ride['ride_date']))); ?>
+                                &nbsp;|&nbsp;
+                                <i class="bi bi-clock me-1"></i><?php echo e(date('h:i A', strtotime($ride['ride_time']))); ?>
+                            </p>
+
+                            <ul class="list-unstyled small mb-3">
+                                <li class="mb-1">
+                                    <i class="bi bi-person-fill text-secondary me-2"></i>
+                                    <strong>Driver:</strong> <?php echo e($ride['driver_name']); ?>
+                                    <?php if ((int)$ride['driver_review_count'] > 0): ?>
+                                        <span class="text-warning ms-1 fw-semibold">
+                                            <i class="bi bi-star-fill"></i>
+                                            <?php echo e(number_format((float)$ride['driver_avg_rating'], 1)); ?>
+                                            <span class="text-muted fw-normal">(<?php echo e($ride['driver_review_count']); ?>)</span>
+                                        </span>
+                                    <?php else: ?>
+                                        <span class="text-muted ms-1">(No ratings yet)</span>
+                                    <?php endif; ?>
+                                </li>
+                                <li class="mb-1">
+                                    <i class="bi bi-car-front-fill text-secondary me-2"></i>
+                                    <strong>Car:</strong> <?php echo e($ride['car_details']); ?>
+                                </li>
+                                <li>
+                                    <i class="bi bi-people-fill text-secondary me-2"></i>
+                                    <strong>Seats Left:</strong>
+                                    <span class="badge bg-success"><?php echo e($ride['seats_available']); ?></span>
+                                </li>
+                            </ul>
+
+                            <div class="mt-auto pt-3 border-top">
+                                <?php if ($is_own_ride): ?>
+                                    <button type="button" class="btn btn-secondary w-100" disabled>
+                                        Your Ride (Cannot Book)
+                                    </button>
+                                <?php elseif ($current_user_id > 0): ?>
+                                    <a href="book_ride.php?ride_id=<?php echo e($ride['id']); ?>" class="btn btn-primary w-100 fw-semibold">
+                                        <i class="bi bi-ticket-perforated me-1"></i>Book Now
+                                    </a>
+                                <?php else: ?>
+                                    <a href="login.php" class="btn btn-outline-primary w-100 fw-semibold">
+                                        Login to Book
+                                    </a>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            <?php endforeach; ?>
+        </div>
+    <?php endif; ?>
+<?php endif; ?>
+
+<?php include __DIR__ . '/includes/footer.php'; ?>

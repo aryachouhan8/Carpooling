@@ -1,0 +1,44 @@
+/**
+ * assets/css/style.css
+ * Clean custom CSS3 theme for Online Car Pooling System.
+ */
+
+:root {
+    --cp-primary: #0d6efd;
+    --cp-primary-dark: #0a58ca;
+    --cp-accent: #198754;
+    --cp-surface: #ffffff;
+}
+
+body {
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    color: #212529;
+}
+
+.hero-banner {
+    background: linear-gradient(135deg, var(--cp-primary) 0%, var(--cp-primary-dark) 100%);
+    color: #ffffff;
+    border-radius: 1rem;
+}
+
+.card {
+    border: none;
+    border-radius: 0.75rem;
+}
+
+.feature-card {
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.feature-card:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 0.75rem 1.5rem rgba(0, 0, 0, 0.08) !important;
+}
+
+.navbar-brand {
+    letter-spacing: 0.3px;
+}
+
+.btn {
+    border-radius: 0.5rem;
+}
