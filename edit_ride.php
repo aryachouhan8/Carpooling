@@ -1,8 +1,8 @@
 <?php
 /**
  * edit_ride.php
- * Allows only the ride owner (driver) to edit an existing ride using City & Station dropdowns.
- * Updating pickup_station_id & drop_station_id also activates legacy rides in search/dashboard.
+ * Allows only the ride owner (driver) to edit an existing ride using City & Station dropdowns
+ * OR a custom pickup/drop address.
  */
 
 require_once __DIR__ . '/config/db.php';
@@ -17,7 +17,7 @@ if ($ride_id <= 0) {
     render_not_found('Ride Not Found', 'The ride ID provided is invalid.', 'my_rides.php', 'Back to My Rides');
 }
 
-// Fetch ride + station city IDs so we distinguish 404 vs unauthorized access
+// Fetch ride + station city IDs
 $stmt = mysqli_prepare(
     $conn,
     'SELECT r.id, r.driver_id, r.source, r.destination, r.pickup_station_id, r.drop_station_id,
@@ -53,78 +53,164 @@ mysqli_stmt_execute($c_stmt);
 $cities = mysqli_fetch_all(mysqli_stmt_get_result($c_stmt), MYSQLI_ASSOC);
 mysqli_stmt_close($c_stmt);
 
+$city_names_by_id = [];
+$city_ids_by_name = [];
+foreach ($cities as $c) {
+    $city_names_by_id[(int)$c['id']] = $c['name'];
+    $city_ids_by_name[strtolower($c['name'])] = (int)$c['id'];
+}
+
+// Parse custom address format "Address, City" if station ID is NULL
+function parse_custom_location($text, $city_ids_by_name)
+{
+    $pos = strrpos($text, ', ');
+    if ($pos !== false) {
+        $addr = trim(substr($text, 0, $pos));
+        $city = strtolower(trim(substr($text, $pos + 2)));
+        if (isset($city_ids_by_name[$city]) && $addr !== '') {
+            return [$city_ids_by_name[$city], $addr];
+        }
+    }
+    return [0, ''];
+}
+
 $errors = [];
 $pickup_city_id = !empty($ride['pickup_city_id']) ? (int)$ride['pickup_city_id'] : 0;
-$pickup_station_id = !empty($ride['pickup_station_id']) ? (int)$ride['pickup_station_id'] : 0;
+$pickup_station_val = !empty($ride['pickup_station_id']) ? (string)$ride['pickup_station_id'] : '';
+$pickup_custom = '';
+
 $drop_city_id = !empty($ride['drop_city_id']) ? (int)$ride['drop_city_id'] : 0;
-$drop_station_id = !empty($ride['drop_station_id']) ? (int)$ride['drop_station_id'] : 0;
+$drop_station_val = !empty($ride['drop_station_id']) ? (string)$ride['drop_station_id'] : '';
+$drop_custom = '';
+
+$is_legacy_ride = false;
+if ($pickup_station_val === '') {
+    list($parsed_city, $parsed_addr) = parse_custom_location($ride['source'], $city_ids_by_name);
+    if ($parsed_city > 0) {
+        $pickup_city_id = $parsed_city;
+        $pickup_station_val = 'custom';
+        $pickup_custom = $parsed_addr;
+    } else {
+        $is_legacy_ride = true;
+    }
+}
+if ($drop_station_val === '') {
+    list($parsed_city, $parsed_addr) = parse_custom_location($ride['destination'], $city_ids_by_name);
+    if ($parsed_city > 0) {
+        $drop_city_id = $parsed_city;
+        $drop_station_val = 'custom';
+        $drop_custom = $parsed_addr;
+    } else {
+        $is_legacy_ride = true;
+    }
+}
+
 $ride_date = $ride['ride_date'];
 $ride_time = substr($ride['ride_time'], 0, 5);
 $seats_available = (string)$ride['seats_available'];
 $price = (string)$ride['price'];
 $car_details = $ride['car_details'];
-$is_legacy_ride = ($pickup_station_id === 0 || $drop_station_id === 0);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $pickup_city_id = (int)($_POST['pickup_city_id'] ?? 0);
-    $pickup_station_id = (int)($_POST['pickup_station_id'] ?? 0);
+    $pickup_station_val = trim($_POST['pickup_station_id'] ?? '');
+    $pickup_custom = trim($_POST['pickup_custom'] ?? '');
     $drop_city_id = (int)($_POST['drop_city_id'] ?? 0);
-    $drop_station_id = (int)($_POST['drop_station_id'] ?? 0);
+    $drop_station_val = trim($_POST['drop_station_id'] ?? '');
+    $drop_custom = trim($_POST['drop_custom'] ?? '');
     $ride_date = trim($_POST['ride_date'] ?? '');
     $ride_time = trim($_POST['ride_time'] ?? '');
     $seats_available = trim($_POST['seats_available'] ?? '');
     $price = trim($_POST['price'] ?? '');
     $car_details = trim($_POST['car_details'] ?? '');
 
-    // Validate pickup city & station
-    $pickup_row = null;
-    if ($pickup_city_id <= 0 || $pickup_station_id <= 0) {
-        $errors[] = 'Please select both pickup city and pickup station.';
-    } else {
-        $ps_stmt = mysqli_prepare(
-            $conn,
-            'SELECT s.id, s.name AS station_name, c.name AS city_name
-             FROM stations s
-             INNER JOIN cities c ON s.city_id = c.id
-             WHERE s.id = ? AND s.city_id = ?
-             LIMIT 1'
-        );
-        mysqli_stmt_bind_param($ps_stmt, 'ii', $pickup_station_id, $pickup_city_id);
-        mysqli_stmt_execute($ps_stmt);
-        $pickup_row = mysqli_fetch_assoc(mysqli_stmt_get_result($ps_stmt));
-        mysqli_stmt_close($ps_stmt);
+    $pickup_station_id = null;
+    $drop_station_id = null;
+    $source = '';
+    $destination = '';
 
-        if (!$pickup_row) {
-            $errors[] = 'Selected pickup city or station is invalid.';
+    // Validate pickup
+    if ($pickup_city_id <= 0 || !isset($city_names_by_id[$pickup_city_id])) {
+        $errors[] = 'Please select a valid pickup city.';
+    } else {
+        $pickup_city_name = $city_names_by_id[$pickup_city_id];
+        if ($pickup_station_val === 'custom') {
+            if (strlen($pickup_custom) < 3) {
+                $errors[] = 'Please enter a valid custom pickup address (at least 3 characters).';
+            } else {
+                $source = $pickup_custom . ', ' . $pickup_city_name;
+                $pickup_station_id = null;
+            }
+        } else {
+            $ps_id = (int)$pickup_station_val;
+            if ($ps_id <= 0) {
+                $errors[] = 'Please select a pickup station or choose Custom Address.';
+            } else {
+                $ps_stmt = mysqli_prepare(
+                    $conn,
+                    'SELECT s.id, s.name AS station_name, c.name AS city_name
+                     FROM stations s
+                     INNER JOIN cities c ON s.city_id = c.id
+                     WHERE s.id = ? AND s.city_id = ?
+                     LIMIT 1'
+                );
+                mysqli_stmt_bind_param($ps_stmt, 'ii', $ps_id, $pickup_city_id);
+                mysqli_stmt_execute($ps_stmt);
+                $pickup_row = mysqli_fetch_assoc(mysqli_stmt_get_result($ps_stmt));
+                mysqli_stmt_close($ps_stmt);
+
+                if (!$pickup_row) {
+                    $errors[] = 'Selected pickup city or station is invalid.';
+                } else {
+                    $pickup_station_id = (int)$pickup_row['id'];
+                    $source = $pickup_row['station_name'] . ', ' . $pickup_row['city_name'];
+                }
+            }
         }
     }
 
-    // Validate drop city & station
-    $drop_row = null;
-    if ($drop_city_id <= 0 || $drop_station_id <= 0) {
-        $errors[] = 'Please select both drop city and drop station.';
+    // Validate drop
+    if ($drop_city_id <= 0 || !isset($city_names_by_id[$drop_city_id])) {
+        $errors[] = 'Please select a valid drop city.';
     } else {
-        $ds_stmt = mysqli_prepare(
-            $conn,
-            'SELECT s.id, s.name AS station_name, c.name AS city_name
-             FROM stations s
-             INNER JOIN cities c ON s.city_id = c.id
-             WHERE s.id = ? AND s.city_id = ?
-             LIMIT 1'
-        );
-        mysqli_stmt_bind_param($ds_stmt, 'ii', $drop_station_id, $drop_city_id);
-        mysqli_stmt_execute($ds_stmt);
-        $drop_row = mysqli_fetch_assoc(mysqli_stmt_get_result($ds_stmt));
-        mysqli_stmt_close($ds_stmt);
+        $drop_city_name = $city_names_by_id[$drop_city_id];
+        if ($drop_station_val === 'custom') {
+            if (strlen($drop_custom) < 3) {
+                $errors[] = 'Please enter a valid custom drop address (at least 3 characters).';
+            } else {
+                $destination = $drop_custom . ', ' . $drop_city_name;
+                $drop_station_id = null;
+            }
+        } else {
+            $ds_id = (int)$drop_station_val;
+            if ($ds_id <= 0) {
+                $errors[] = 'Please select a drop station or choose Custom Address.';
+            } else {
+                $ds_stmt = mysqli_prepare(
+                    $conn,
+                    'SELECT s.id, s.name AS station_name, c.name AS city_name
+                     FROM stations s
+                     INNER JOIN cities c ON s.city_id = c.id
+                     WHERE s.id = ? AND s.city_id = ?
+                     LIMIT 1'
+                );
+                mysqli_stmt_bind_param($ds_stmt, 'ii', $ds_id, $drop_city_id);
+                mysqli_stmt_execute($ds_stmt);
+                $drop_row = mysqli_fetch_assoc(mysqli_stmt_get_result($ds_stmt));
+                mysqli_stmt_close($ds_stmt);
 
-        if (!$drop_row) {
-            $errors[] = 'Selected drop city or station is invalid.';
+                if (!$drop_row) {
+                    $errors[] = 'Selected drop city or station is invalid.';
+                } else {
+                    $drop_station_id = (int)$drop_row['id'];
+                    $destination = $drop_row['station_name'] . ', ' . $drop_row['city_name'];
+                }
+            }
         }
     }
 
-    // Pickup and drop must differ
-    if ($pickup_station_id > 0 && $drop_station_id > 0 && $pickup_station_id === $drop_station_id) {
-        $errors[] = 'Pickup station and drop station must be different.';
+    if ($source !== '' && $destination !== '' && strcasecmp($source, $destination) === 0) {
+        $errors[] = 'Pickup location and drop location must be different.';
     }
 
     $date_obj = DateTime::createFromFormat('Y-m-d', $ride_date);
@@ -157,9 +243,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = 'Please provide valid car details.';
     }
 
-    if (empty($errors) && $pickup_row && $drop_row) {
-        $source = $pickup_row['station_name'] . ', ' . $pickup_row['city_name'];
-        $destination = $drop_row['station_name'] . ', ' . $drop_row['city_name'];
+    if (empty($errors) && $source !== '' && $destination !== '') {
         $seats_int = (int)$seats_available;
         $price_float = (float)$price;
         $formatted_time = $time_obj->format('H:i:s');
@@ -202,7 +286,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// Pre-load stations for currently selected pickup & drop cities
+// Pre-load stations for currently selected cities
 $pickup_stations = [];
 if ($pickup_city_id > 0) {
     $st_stmt = mysqli_prepare($conn, 'SELECT id, name FROM stations WHERE city_id = ? ORDER BY name ASC');
@@ -229,13 +313,13 @@ include __DIR__ . '/includes/header.php';
         <div class="card shadow-sm">
             <div class="card-body p-4">
                 <h3 class="fw-bold mb-1">Edit Ride</h3>
-                <p class="text-muted small mb-4">Update your ride's pickup/drop stations, schedule, seats, or fare.</p>
+                <p class="text-muted small mb-4">Update your ride's station or custom address, schedule, seats, or fare.</p>
 
                 <?php if ($is_legacy_ride): ?>
                     <div class="alert alert-warning small">
                         <i class="bi bi-exclamation-triangle-fill me-1"></i>
                         <strong>Previous route:</strong> <?php echo e($ride['source']); ?> &rarr; <?php echo e($ride['destination']); ?>.
-                        Please select a pickup and drop city/station below so passengers can find this ride in search.
+                        Please select a pickup and drop city/station (or Custom Address) below so passengers can find this ride.
                     </div>
                 <?php endif; ?>
 
@@ -268,18 +352,28 @@ include __DIR__ . '/includes/header.php';
                         </div>
 
                         <div class="col-md-6">
-                            <label for="pickup_station_id" class="form-label fw-semibold">Pickup Station</label>
+                            <label for="pickup_station_id" class="form-label fw-semibold">Pickup Point</label>
                             <select class="form-select" id="pickup_station_id" name="pickup_station_id"
                                     data-empty-label="-- Select Pickup Station --"
-                                    <?php echo $pickup_city_id <= 0 ? 'disabled' : ''; ?> required>
+                                    data-allow-custom="true"
+                                    data-custom-label="-- Other / Custom Address --"
+                                    data-custom-wrap="#pickup_custom_wrap"
+                                    required>
                                 <option value="">-- Select Pickup Station --</option>
                                 <?php foreach ($pickup_stations as $st): ?>
-                                    <option value="<?php echo e($st['id']); ?>" <?php echo $pickup_station_id === (int)$st['id'] ? 'selected' : ''; ?>>
+                                    <option value="<?php echo e($st['id']); ?>" <?php echo $pickup_station_val === (string)$st['id'] ? 'selected' : ''; ?>>
                                         <?php echo e($st['name']); ?>
                                     </option>
                                 <?php endforeach; ?>
+                                <option value="custom" <?php echo $pickup_station_val === 'custom' ? 'selected' : ''; ?>>-- Other / Custom Address --</option>
                             </select>
-                            <div class="invalid-feedback">Please select a pickup station.</div>
+                            <div class="invalid-feedback">Please select a pickup station or choose Custom Address.</div>
+
+                            <div id="pickup_custom_wrap" class="mt-2 <?php echo $pickup_station_val === 'custom' ? '' : 'd-none'; ?>">
+                                <input type="text" class="form-control" id="pickup_custom" name="pickup_custom"
+                                       value="<?php echo e($pickup_custom); ?>" placeholder="Enter custom pickup address">
+                                <div class="invalid-feedback">Please enter a valid custom pickup address (at least 3 characters).</div>
+                            </div>
                         </div>
 
                         <div class="col-md-6">
@@ -297,18 +391,28 @@ include __DIR__ . '/includes/header.php';
                         </div>
 
                         <div class="col-md-6">
-                            <label for="drop_station_id" class="form-label fw-semibold">Drop Station</label>
+                            <label for="drop_station_id" class="form-label fw-semibold">Drop Point</label>
                             <select class="form-select" id="drop_station_id" name="drop_station_id"
                                     data-empty-label="-- Select Drop Station --"
-                                    <?php echo $drop_city_id <= 0 ? 'disabled' : ''; ?> required>
+                                    data-allow-custom="true"
+                                    data-custom-label="-- Other / Custom Address --"
+                                    data-custom-wrap="#drop_custom_wrap"
+                                    required>
                                 <option value="">-- Select Drop Station --</option>
                                 <?php foreach ($drop_stations as $st): ?>
-                                    <option value="<?php echo e($st['id']); ?>" <?php echo $drop_station_id === (int)$st['id'] ? 'selected' : ''; ?>>
+                                    <option value="<?php echo e($st['id']); ?>" <?php echo $drop_station_val === (string)$st['id'] ? 'selected' : ''; ?>>
                                         <?php echo e($st['name']); ?>
                                     </option>
                                 <?php endforeach; ?>
+                                <option value="custom" <?php echo $drop_station_val === 'custom' ? 'selected' : ''; ?>>-- Other / Custom Address --</option>
                             </select>
-                            <div class="invalid-feedback">Please select a drop station.</div>
+                            <div class="invalid-feedback">Please select a drop station or choose Custom Address.</div>
+
+                            <div id="drop_custom_wrap" class="mt-2 <?php echo $drop_station_val === 'custom' ? '' : 'd-none'; ?>">
+                                <input type="text" class="form-control" id="drop_custom" name="drop_custom"
+                                       value="<?php echo e($drop_custom); ?>" placeholder="Enter custom drop address">
+                                <div class="invalid-feedback">Please enter a valid custom drop address (at least 3 characters).</div>
+                            </div>
                         </div>
 
                         <div class="col-md-6">

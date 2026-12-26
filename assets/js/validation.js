@@ -31,63 +31,130 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     });
 
-    // Dynamic City -> Station dropdown loader using fetch()
-    document.querySelectorAll('select[data-station-target]').forEach(function (citySelect) {
-        citySelect.addEventListener('change', function () {
-            const targetSelector = citySelect.getAttribute('data-station-target');
-            const stationSelect = document.querySelector(targetSelector);
-            if (!stationSelect) return;
-
-            const emptyLabel = stationSelect.getAttribute('data-empty-label') || '-- Select Station --';
-            const cityId = citySelect.value;
-
-            stationSelect.innerHTML = '';
-            const defaultOpt = document.createElement('option');
-            defaultOpt.value = '';
-
-            if (!cityId) {
-                defaultOpt.textContent = emptyLabel;
-                stationSelect.appendChild(defaultOpt);
-                stationSelect.disabled = true;
-                return;
+    // Helper to toggle custom address input visibility
+    function syncCustomAddressWrap(stationSelect) {
+        const wrapSelector = stationSelect.getAttribute('data-custom-wrap');
+        if (!wrapSelector) return;
+        const wrap = document.querySelector(wrapSelector);
+        if (!wrap) return;
+        const input = wrap.querySelector('input');
+        if (stationSelect.value === 'custom') {
+            wrap.classList.remove('d-none');
+            if (input) input.focus();
+        } else {
+            wrap.classList.add('d-none');
+            if (input) {
+                input.classList.remove('is-invalid');
             }
+        }
+    }
 
-            defaultOpt.textContent = 'Loading stations...';
+    // Initialize custom address wrappers on page load
+    document.querySelectorAll('select[data-custom-wrap]').forEach(function (stationSelect) {
+        syncCustomAddressWrap(stationSelect);
+    });
+
+    // Dynamic City -> Station dropdown loader using fetch() (event delegation)
+    document.addEventListener('change', function (event) {
+        const target = event.target;
+
+        // If a station dropdown changed, toggle its custom address input
+        if (target && target.matches && target.matches('select[data-custom-wrap]')) {
+            syncCustomAddressWrap(target);
+        }
+
+        // If a city dropdown changed, load stations for that city
+        if (!target || !target.matches || !target.matches('select[data-station-target]')) {
+            return;
+        }
+
+        const citySelect = target;
+        const targetSelector = citySelect.getAttribute('data-station-target');
+        const stationSelect = document.querySelector(targetSelector);
+        if (!stationSelect) return;
+
+        const emptyLabel = stationSelect.getAttribute('data-empty-label') || '-- Select Station --';
+        const allowCustom = stationSelect.getAttribute('data-allow-custom') === 'true';
+        const customLabel = stationSelect.getAttribute('data-custom-label') || '-- Other / Custom Address --';
+        const cityId = citySelect.value;
+
+        stationSelect.innerHTML = '';
+        const defaultOpt = document.createElement('option');
+        defaultOpt.value = '';
+
+        if (!cityId) {
+            defaultOpt.textContent = emptyLabel;
             stationSelect.appendChild(defaultOpt);
-            stationSelect.disabled = true;
+            if (allowCustom) {
+                const customOpt = document.createElement('option');
+                customOpt.value = 'custom';
+                customOpt.textContent = customLabel;
+                stationSelect.appendChild(customOpt);
+                stationSelect.disabled = false;
+            } else {
+                stationSelect.disabled = true;
+            }
+            syncCustomAddressWrap(stationSelect);
+            return;
+        }
 
-            fetch('get_stations.php?city_id=' + encodeURIComponent(cityId))
-                .then(function (response) {
-                    if (!response.ok) {
-                        throw new Error('Failed to load stations');
-                    }
-                    return response.json();
-                })
-                .then(function (stations) {
-                    stationSelect.innerHTML = '';
-                    const firstOpt = document.createElement('option');
-                    firstOpt.value = '';
-                    firstOpt.textContent = emptyLabel;
-                    stationSelect.appendChild(firstOpt);
+        defaultOpt.textContent = 'Loading stations...';
+        stationSelect.appendChild(defaultOpt);
+        stationSelect.disabled = true;
 
+        const baseUrl = (typeof window.CARPOOL_BASE_URL === 'string') ? window.CARPOOL_BASE_URL : '/carpool/';
+        const fetchUrl = baseUrl + 'get_stations.php?city_id=' + encodeURIComponent(cityId);
+
+        fetch(fetchUrl)
+            .then(function (response) {
+                if (!response.ok) {
+                    throw new Error('Failed to load stations');
+                }
+                return response.json();
+            })
+            .then(function (stations) {
+                stationSelect.innerHTML = '';
+                const firstOpt = document.createElement('option');
+                firstOpt.value = '';
+                firstOpt.textContent = emptyLabel;
+                stationSelect.appendChild(firstOpt);
+
+                if (Array.isArray(stations)) {
                     stations.forEach(function (st) {
                         const opt = document.createElement('option');
                         opt.value = st.id;
                         opt.textContent = st.name;
                         stationSelect.appendChild(opt);
                     });
+                }
 
-                    stationSelect.disabled = false;
-                })
-                .catch(function () {
-                    stationSelect.innerHTML = '';
-                    const errOpt = document.createElement('option');
-                    errOpt.value = '';
-                    errOpt.textContent = 'Error loading stations';
-                    stationSelect.appendChild(errOpt);
-                    stationSelect.disabled = false;
-                });
-        });
+                if (allowCustom) {
+                    const customOpt = document.createElement('option');
+                    customOpt.value = 'custom';
+                    customOpt.textContent = customLabel;
+                    stationSelect.appendChild(customOpt);
+                }
+
+                stationSelect.disabled = false;
+                syncCustomAddressWrap(stationSelect);
+            })
+            .catch(function () {
+                stationSelect.innerHTML = '';
+                const errOpt = document.createElement('option');
+                errOpt.value = '';
+                errOpt.textContent = emptyLabel;
+                stationSelect.appendChild(errOpt);
+
+                if (allowCustom) {
+                    const customOpt = document.createElement('option');
+                    customOpt.value = 'custom';
+                    customOpt.textContent = customLabel;
+                    stationSelect.appendChild(customOpt);
+                }
+
+                stationSelect.disabled = false;
+                syncCustomAddressWrap(stationSelect);
+            });
     });
 
     // Registration Form Validation
@@ -195,15 +262,17 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    // Post / Edit Ride Form Validation (City + Station Dropdowns)
+    // Post / Edit Ride Form Validation (City + Station Dropdowns or Custom Address)
     const rideForm = document.getElementById('rideForm');
     if (rideForm) {
         rideForm.addEventListener('submit', function (e) {
             let isValid = true;
             const pickupCity = rideForm.querySelector('#pickup_city_id');
             const pickupStation = rideForm.querySelector('#pickup_station_id');
+            const pickupCustom = rideForm.querySelector('#pickup_custom');
             const dropCity = rideForm.querySelector('#drop_city_id');
             const dropStation = rideForm.querySelector('#drop_station_id');
+            const dropCustom = rideForm.querySelector('#drop_custom');
             const rideDate = rideForm.querySelector('#ride_date');
             const rideTime = rideForm.querySelector('#ride_time');
             const seats = rideForm.querySelector('#seats_available');
@@ -218,8 +287,16 @@ document.addEventListener('DOMContentLoaded', function () {
             }
 
             if (!pickupStation.value) {
-                setFieldError(pickupStation, 'Please select a pickup station.');
+                setFieldError(pickupStation, 'Please select a pickup station or choose Custom Address.');
                 isValid = false;
+            } else if (pickupStation.value === 'custom') {
+                clearFieldError(pickupStation);
+                if (!pickupCustom || pickupCustom.value.trim().length < 3) {
+                    setFieldError(pickupCustom, 'Please enter a valid custom pickup address (at least 3 characters).');
+                    isValid = false;
+                } else {
+                    clearFieldError(pickupCustom);
+                }
             } else {
                 clearFieldError(pickupStation);
             }
@@ -232,9 +309,24 @@ document.addEventListener('DOMContentLoaded', function () {
             }
 
             if (!dropStation.value) {
-                setFieldError(dropStation, 'Please select a drop station.');
+                setFieldError(dropStation, 'Please select a drop station or choose Custom Address.');
                 isValid = false;
-            } else if (pickupStation.value && pickupStation.value === dropStation.value) {
+            } else if (dropStation.value === 'custom') {
+                clearFieldError(dropStation);
+                if (!dropCustom || dropCustom.value.trim().length < 3) {
+                    setFieldError(dropCustom, 'Please enter a valid custom drop address (at least 3 characters).');
+                    isValid = false;
+                } else if (
+                    pickupStation.value === 'custom' &&
+                    pickupCity.value === dropCity.value &&
+                    pickupCustom.value.trim().toLowerCase() === dropCustom.value.trim().toLowerCase()
+                ) {
+                    setFieldError(dropCustom, 'Drop address must be different from pickup address.');
+                    isValid = false;
+                } else {
+                    clearFieldError(dropCustom);
+                }
+            } else if (pickupStation.value && pickupStation.value !== 'custom' && pickupStation.value === dropStation.value) {
                 setFieldError(dropStation, 'Drop station must be different from pickup station.');
                 isValid = false;
             } else {
@@ -308,18 +400,29 @@ document.addEventListener('DOMContentLoaded', function () {
         searchForm.addEventListener('submit', function (e) {
             const pickupCity = searchForm.querySelector('#pickup_city_id').value;
             const pickupStation = searchForm.querySelector('#pickup_station_id').value;
+            const pickupCustom = searchForm.querySelector('#pickup_custom') ? searchForm.querySelector('#pickup_custom').value.trim() : '';
             const dropCity = searchForm.querySelector('#drop_city_id').value;
             const dropStation = searchForm.querySelector('#drop_station_id').value;
+            const dropCustom = searchForm.querySelector('#drop_custom') ? searchForm.querySelector('#drop_custom').value.trim() : '';
             const rideDate = searchForm.querySelector('#ride_date').value.trim();
             const alertBox = document.getElementById('searchClientError');
 
-            if (!pickupCity && !pickupStation && !dropCity && !dropStation && rideDate === '') {
+            const hasPickup = pickupCity || (pickupStation && pickupStation !== 'custom') || pickupCustom !== '';
+            const hasDrop = dropCity || (dropStation && dropStation !== 'custom') || dropCustom !== '';
+
+            if (!hasPickup && !hasDrop && rideDate === '') {
                 e.preventDefault();
                 if (alertBox) {
                     alertBox.textContent = 'Please select at least one search filter (Pickup, Drop, or Date).';
                     alertBox.classList.remove('d-none');
                 }
-            } else if (pickupStation && dropStation && pickupStation === dropStation) {
+            } else if (
+                pickupStation &&
+                dropStation &&
+                pickupStation !== 'custom' &&
+                dropStation !== 'custom' &&
+                pickupStation === dropStation
+            ) {
                 e.preventDefault();
                 if (alertBox) {
                     alertBox.textContent = 'Pickup and drop stations must be different.';

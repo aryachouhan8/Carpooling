@@ -13,28 +13,29 @@ $user_id = (int)$_SESSION['user_id'];
 $user_city_id = !empty($_SESSION['user_city_id']) ? (int)$_SESSION['user_city_id'] : 0;
 $user_city_name = $_SESSION['user_city_name'] ?? '';
 
-// Fetch upcoming rides with valid pickup/drop stations, filtered by user's city if set
+// Fetch upcoming rides with valid stations or custom "Address, City" format, filtered by user's city if set
 $where = [
     '(r.ride_date > CURDATE() OR (r.ride_date = CURDATE() AND r.ride_time >= CURTIME()))',
     'r.seats_available > 0',
-    'r.pickup_station_id IS NOT NULL',
-    'r.drop_station_id IS NOT NULL',
+    "(r.pickup_station_id IS NOT NULL OR r.source LIKE '%, %')",
+    "(r.drop_station_id IS NOT NULL OR r.destination LIKE '%, %')",
 ];
 $types = '';
 $params = [];
 
 if ($user_city_id > 0) {
-    $where[] = 'ps.city_id = ?';
-    $types .= 'i';
+    $where[] = '(ps.city_id = ? OR (r.pickup_station_id IS NULL AND r.source LIKE ?))';
+    $types .= 'is';
     $params[] = $user_city_id;
+    $params[] = '%, ' . $user_city_name;
 }
 
 $sql = 'SELECT r.id, r.driver_id, r.source, r.destination, r.ride_date, r.ride_time,
                r.seats_available, r.price, r.car_details, u.name AS driver_name
         FROM rides r
         INNER JOIN users u ON r.driver_id = u.id
-        INNER JOIN stations ps ON r.pickup_station_id = ps.id
-        INNER JOIN stations ds ON r.drop_station_id = ds.id
+        LEFT JOIN stations ps ON r.pickup_station_id = ps.id
+        LEFT JOIN stations ds ON r.drop_station_id = ds.id
         WHERE ' . implode(' AND ', $where) . '
         ORDER BY r.ride_date ASC, r.ride_time ASC
         LIMIT 6';
