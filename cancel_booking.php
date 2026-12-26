@@ -1,8 +1,8 @@
 <?php
 /**
  * cancel_booking.php
- * Cancels an active future booking inside a MySQL transaction
- * and restores the booked seats back to rides.seats_available.
+ * Cancels a passenger's active 'booked' booking or 'pending' offer inside a MySQL transaction.
+ * Restores seats ONLY if the booking status was 'booked' (cancelling a pending offer must not add seats).
  */
 
 require_once __DIR__ . '/config/db.php';
@@ -50,13 +50,15 @@ try {
         throw new Exception('Booking not found or you are not authorized to cancel it.');
     }
 
-    if ($booking['status'] !== 'booked') {
-        throw new Exception('This booking is already cancelled.');
+    if (!in_array($booking['status'], ['booked', 'pending'], true)) {
+        throw new Exception('Only active bookings or pending offers can be cancelled.');
     }
 
     if ((int)$booking['is_future'] !== 1) {
         throw new Exception('Past rides cannot be cancelled.');
     }
+
+    $was_booked = ($booking['status'] === 'booked');
 
     // Update booking status to 'cancelled'
     $cancel_stmt = mysqli_prepare(
@@ -66,29 +68,33 @@ try {
     mysqli_stmt_bind_param($cancel_stmt, 'ii', $booking_id, $user_id);
     if (!mysqli_stmt_execute($cancel_stmt)) {
         mysqli_stmt_close($cancel_stmt);
-        throw new Exception('Failed to cancel booking.');
+        throw new Exception('Failed to cancel request.');
     }
     mysqli_stmt_close($cancel_stmt);
 
-    // Restore seats_available to the ride
+    // Restore seats ONLY if it had been 'booked' (pending offers never reduced seats)
     $seats_to_restore = (int)$booking['seats_booked'];
     $ride_id = (int)$booking['ride_id'];
 
-    $restore_stmt = mysqli_prepare(
-        $conn,
-        'UPDATE rides SET seats_available = seats_available + ? WHERE id = ?'
-    );
-    mysqli_stmt_bind_param($restore_stmt, 'ii', $seats_to_restore, $ride_id);
-    if (!mysqli_stmt_execute($restore_stmt)) {
+    if ($was_booked) {
+        $restore_stmt = mysqli_prepare(
+            $conn,
+            'UPDATE rides SET seats_available = seats_available + ? WHERE id = ?'
+        );
+        mysqli_stmt_bind_param($restore_stmt, 'ii', $seats_to_restore, $ride_id);
+        if (!mysqli_stmt_execute($restore_stmt)) {
+            mysqli_stmt_close($restore_stmt);
+            throw new Exception('Failed to restore seats to the ride.');
+        }
         mysqli_stmt_close($restore_stmt);
-        throw new Exception('Failed to restore seats to the ride.');
     }
-    mysqli_stmt_close($restore_stmt);
 
     mysqli_commit($conn);
     $_SESSION['flash'] = [
         'type' => 'success',
-        'message' => 'Booking cancelled successfully. ' . $seats_to_restore . ' seat(s) restored.',
+        'message' => $was_booked
+            ? 'Booking cancelled successfully. ' . $seats_to_restore . ' seat(s) restored.'
+            : 'Pending offer cancelled.',
     ];
 } catch (Exception $ex) {
     mysqli_rollback($conn);

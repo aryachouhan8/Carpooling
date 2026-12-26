@@ -1,45 +1,124 @@
 <?php
 /**
  * search_rides.php
- * Allows users to search upcoming available rides by source, destination, and/or date.
- * Uses LIKE with mysqli prepared statements, hides past/full rides,
- * disables booking on the logged-in user's own rides, and sorts by date & time ASC.
+ * Search upcoming available rides using City and Station dropdowns (loaded via fetch()).
+ * Defaults to upcoming rides from the logged-in user's city.
+ * Hides past rides, 0-seat rides, and legacy rides without linked pickup/drop stations.
  */
 
 require_once __DIR__ . '/config/db.php';
 
 $page_title = 'Search Rides';
 $current_user_id = isset($_SESSION['user_id']) ? (int)$_SESSION['user_id'] : 0;
+$user_city_id = !empty($_SESSION['user_city_id']) ? (int)$_SESSION['user_city_id'] : 0;
 
-$source = trim($_GET['source'] ?? '');
-$destination = trim($_GET['destination'] ?? '');
-$ride_date = trim($_GET['ride_date'] ?? '');
+// Load all cities for dropdowns
+$c_stmt = mysqli_prepare($conn, 'SELECT id, name, state FROM cities ORDER BY name ASC');
+mysqli_stmt_execute($c_stmt);
+$cities = mysqli_fetch_all(mysqli_stmt_get_result($c_stmt), MYSQLI_ASSOC);
+mysqli_stmt_close($c_stmt);
+
 $is_search_submitted = isset($_GET['searched']);
+$show_all = isset($_GET['all']);
+
+$pickup_city_id = isset($_GET['pickup_city_id']) ? (int)$_GET['pickup_city_id'] : 0;
+$pickup_station_id = isset($_GET['pickup_station_id']) ? (int)$_GET['pickup_station_id'] : 0;
+$drop_city_id = isset($_GET['drop_city_id']) ? (int)$_GET['drop_city_id'] : 0;
+$drop_station_id = isset($_GET['drop_station_id']) ? (int)$_GET['drop_station_id'] : 0;
+$ride_date = trim($_GET['ride_date'] ?? '');
+
+// Default to user's city on initial load (when neither searched nor ?all=1)
+$is_default_city_filter = false;
+if (!$is_search_submitted && !$show_all && $user_city_id > 0) {
+    $pickup_city_id = $user_city_id;
+    $is_default_city_filter = true;
+}
+
 $search_error = '';
 $rides = [];
 
-// When search form is submitted, require at least one field to be filled
-if ($is_search_submitted && $source === '' && $destination === '' && $ride_date === '') {
-    $search_error = 'Please fill in at least one search field (Source, Destination, or Date).';
+if ($is_search_submitted && $pickup_city_id === 0 && $pickup_station_id === 0 && $drop_city_id === 0 && $drop_station_id === 0 && $ride_date === '') {
+    $search_error = 'Please select at least one search filter (Pickup, Drop, or Date).';
 } else {
-    // Always exclude past-dated rides and rides with 0 seats
+    // Validate city & station IDs in PHP via prepared statements
+    if ($pickup_city_id > 0) {
+        $chk = mysqli_prepare($conn, 'SELECT id FROM cities WHERE id = ? LIMIT 1');
+        mysqli_stmt_bind_param($chk, 'i', $pickup_city_id);
+        mysqli_stmt_execute($chk);
+        if (!mysqli_fetch_assoc(mysqli_stmt_get_result($chk))) {
+            $search_error = 'Invalid pickup city selected.';
+        }
+        mysqli_stmt_close($chk);
+    }
+
+    if ($search_error === '' && $pickup_station_id > 0) {
+        $chk = mysqli_prepare($conn, 'SELECT id, city_id FROM stations WHERE id = ? LIMIT 1');
+        mysqli_stmt_bind_param($chk, 'i', $pickup_station_id);
+        mysqli_stmt_execute($chk);
+        $ps_row = mysqli_fetch_assoc(mysqli_stmt_get_result($chk));
+        mysqli_stmt_close($chk);
+        if (!$ps_row || ($pickup_city_id > 0 && (int)$ps_row['city_id'] !== $pickup_city_id)) {
+            $search_error = 'Invalid pickup station selected.';
+        }
+    }
+
+    if ($search_error === '' && $drop_city_id > 0) {
+        $chk = mysqli_prepare($conn, 'SELECT id FROM cities WHERE id = ? LIMIT 1');
+        mysqli_stmt_bind_param($chk, 'i', $drop_city_id);
+        mysqli_stmt_execute($chk);
+        if (!mysqli_fetch_assoc(mysqli_stmt_get_result($chk))) {
+            $search_error = 'Invalid drop city selected.';
+        }
+        mysqli_stmt_close($chk);
+    }
+
+    if ($search_error === '' && $drop_station_id > 0) {
+        $chk = mysqli_prepare($conn, 'SELECT id, city_id FROM stations WHERE id = ? LIMIT 1');
+        mysqli_stmt_bind_param($chk, 'i', $drop_station_id);
+        mysqli_stmt_execute($chk);
+        $ds_row = mysqli_fetch_assoc(mysqli_stmt_get_result($chk));
+        mysqli_stmt_close($chk);
+        if (!$ds_row || ($drop_city_id > 0 && (int)$ds_row['city_id'] !== $drop_city_id)) {
+            $search_error = 'Invalid drop station selected.';
+        }
+    }
+
+    if ($search_error === '' && $pickup_station_id > 0 && $drop_station_id > 0 && $pickup_station_id === $drop_station_id) {
+        $search_error = 'Pickup station and drop station must be different.';
+    }
+
+    // Always exclude past rides, 0-seat rides, and legacy rides without linked stations
     $where_clauses = [
         '(r.ride_date > CURDATE() OR (r.ride_date = CURDATE() AND r.ride_time >= CURTIME()))',
         'r.seats_available > 0',
+        'r.pickup_station_id IS NOT NULL',
+        'r.drop_station_id IS NOT NULL',
     ];
     $types = '';
     $params = [];
 
-    if ($source !== '') {
-        $where_clauses[] = 'r.source LIKE ?';
-        $types .= 's';
-        $params[] = '%' . $source . '%';
+    if ($pickup_city_id > 0) {
+        $where_clauses[] = 'ps.city_id = ?';
+        $types .= 'i';
+        $params[] = $pickup_city_id;
     }
 
-    if ($destination !== '') {
-        $where_clauses[] = 'r.destination LIKE ?';
-        $types .= 's';
-        $params[] = '%' . $destination . '%';
+    if ($pickup_station_id > 0) {
+        $where_clauses[] = 'r.pickup_station_id = ?';
+        $types .= 'i';
+        $params[] = $pickup_station_id;
+    }
+
+    if ($drop_city_id > 0) {
+        $where_clauses[] = 'ds.city_id = ?';
+        $types .= 'i';
+        $params[] = $drop_city_id;
+    }
+
+    if ($drop_station_id > 0) {
+        $where_clauses[] = 'r.drop_station_id = ?';
+        $types .= 'i';
+        $params[] = $drop_station_id;
     }
 
     if ($ride_date !== '') {
@@ -66,6 +145,8 @@ if ($is_search_submitted && $source === '' && $destination === '' && $ride_date 
                         WHERE r2.driver_id = r.driver_id) AS driver_review_count
                 FROM rides r
                 INNER JOIN users u ON r.driver_id = u.id
+                INNER JOIN stations ps ON r.pickup_station_id = ps.id
+                INNER JOIN stations ds ON r.drop_station_id = ds.id
                 WHERE ' . implode(' AND ', $where_clauses) . '
                 ORDER BY r.ride_date ASC, r.ride_time ASC';
 
@@ -79,12 +160,44 @@ if ($is_search_submitted && $source === '' && $destination === '' && $ride_date 
     }
 }
 
+// Pre-load stations for currently selected cities so dropdowns stay populated
+$pickup_stations = [];
+if ($pickup_city_id > 0) {
+    $st_stmt = mysqli_prepare($conn, 'SELECT id, name FROM stations WHERE city_id = ? ORDER BY name ASC');
+    mysqli_stmt_bind_param($st_stmt, 'i', $pickup_city_id);
+    mysqli_stmt_execute($st_stmt);
+    $pickup_stations = mysqli_fetch_all(mysqli_stmt_get_result($st_stmt), MYSQLI_ASSOC);
+    mysqli_stmt_close($st_stmt);
+}
+
+$drop_stations = [];
+if ($drop_city_id > 0) {
+    $st_stmt = mysqli_prepare($conn, 'SELECT id, name FROM stations WHERE city_id = ? ORDER BY name ASC');
+    mysqli_stmt_bind_param($st_stmt, 'i', $drop_city_id);
+    mysqli_stmt_execute($st_stmt);
+    $drop_stations = mysqli_fetch_all(mysqli_stmt_get_result($st_stmt), MYSQLI_ASSOC);
+    mysqli_stmt_close($st_stmt);
+}
+
 include __DIR__ . '/includes/header.php';
 ?>
 
-<div class="mb-4">
-    <h2 class="fw-bold mb-1">Search Rides</h2>
-    <p class="text-muted mb-0">Find upcoming rides matching your route or travel date.</p>
+<div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center mb-4">
+    <div>
+        <h2 class="fw-bold mb-1">Search Rides</h2>
+        <p class="text-muted mb-0">
+            <?php if ($is_default_city_filter && !empty($_SESSION['user_city_name'])): ?>
+                Showing upcoming rides from <strong><?php echo e($_SESSION['user_city_name']); ?></strong> by default.
+            <?php else: ?>
+                Filter upcoming rides by pickup city/station, drop city/station, or travel date.
+            <?php endif; ?>
+        </p>
+    </div>
+    <?php if ($user_city_id > 0): ?>
+        <div class="mt-2 mt-md-0">
+            <a href="search_rides.php?all=1" class="btn btn-sm btn-outline-primary">Show All Cities</a>
+        </div>
+    <?php endif; ?>
 </div>
 
 <!-- Search Form -->
@@ -97,34 +210,76 @@ include __DIR__ . '/includes/header.php';
         <form id="searchForm" action="search_rides.php" method="GET" class="row g-3 align-items-end">
             <input type="hidden" name="searched" value="1">
 
-            <div class="col-md-4">
-                <label for="source" class="form-label fw-semibold">Source</label>
-                <input type="text" class="form-control" id="source" name="source"
-                       value="<?php echo e($source); ?>" placeholder="e.g. Pune">
+            <div class="col-md-3">
+                <label for="pickup_city_id" class="form-label fw-semibold">Pickup City</label>
+                <select class="form-select" id="pickup_city_id" name="pickup_city_id"
+                        data-station-target="#pickup_station_id">
+                    <option value="">-- Any Pickup City --</option>
+                    <?php foreach ($cities as $c): ?>
+                        <option value="<?php echo e($c['id']); ?>" <?php echo $pickup_city_id === (int)$c['id'] ? 'selected' : ''; ?>>
+                            <?php echo e($c['name']); ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
             </div>
 
-            <div class="col-md-4">
-                <label for="destination" class="form-label fw-semibold">Destination</label>
-                <input type="text" class="form-control" id="destination" name="destination"
-                       value="<?php echo e($destination); ?>" placeholder="e.g. Hinjewadi">
+            <div class="col-md-3">
+                <label for="pickup_station_id" class="form-label fw-semibold">Pickup Station</label>
+                <select class="form-select" id="pickup_station_id" name="pickup_station_id"
+                        data-empty-label="-- Any Pickup Station --"
+                        <?php echo $pickup_city_id <= 0 ? 'disabled' : ''; ?>>
+                    <option value="">-- Any Pickup Station --</option>
+                    <?php foreach ($pickup_stations as $st): ?>
+                        <option value="<?php echo e($st['id']); ?>" <?php echo $pickup_station_id === (int)$st['id'] ? 'selected' : ''; ?>>
+                            <?php echo e($st['name']); ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
             </div>
 
-            <div class="col-md-2">
+            <div class="col-md-3">
+                <label for="drop_city_id" class="form-label fw-semibold">Drop City</label>
+                <select class="form-select" id="drop_city_id" name="drop_city_id"
+                        data-station-target="#drop_station_id">
+                    <option value="">-- Any Drop City --</option>
+                    <?php foreach ($cities as $c): ?>
+                        <option value="<?php echo e($c['id']); ?>" <?php echo $drop_city_id === (int)$c['id'] ? 'selected' : ''; ?>>
+                            <?php echo e($c['name']); ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+
+            <div class="col-md-3">
+                <label for="drop_station_id" class="form-label fw-semibold">Drop Station</label>
+                <select class="form-select" id="drop_station_id" name="drop_station_id"
+                        data-empty-label="-- Any Drop Station --"
+                        <?php echo $drop_city_id <= 0 ? 'disabled' : ''; ?>>
+                    <option value="">-- Any Drop Station --</option>
+                    <?php foreach ($drop_stations as $st): ?>
+                        <option value="<?php echo e($st['id']); ?>" <?php echo $drop_station_id === (int)$st['id'] ? 'selected' : ''; ?>>
+                            <?php echo e($st['name']); ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+
+            <div class="col-md-3">
                 <label for="ride_date" class="form-label fw-semibold">Date</label>
                 <input type="date" class="form-control" id="ride_date" name="ride_date"
                        value="<?php echo e($ride_date); ?>" min="<?php echo date('Y-m-d'); ?>">
             </div>
 
-            <div class="col-md-2 d-flex gap-2">
+            <div class="col-md-3 d-flex gap-2">
                 <button type="submit" class="btn btn-primary w-100 fw-semibold">
                     <i class="bi bi-search me-1"></i>Search
                 </button>
-                <a href="search_rides.php" class="btn btn-outline-secondary" title="Clear Filters">
+                <a href="search_rides.php?all=1" class="btn btn-outline-secondary" title="Clear Filters & Show All">
                     <i class="bi bi-x-lg"></i>
                 </a>
             </div>
         </form>
-        <div class="form-text mt-2">Enter at least one field (Source, Destination, or Date) to filter rides.</div>
+        <div class="form-text mt-2">Select at least one filter (Pickup, Drop, or Date) to search.</div>
     </div>
 </div>
 
@@ -136,7 +291,7 @@ include __DIR__ . '/includes/header.php';
                 <i class="bi bi-search fs-1 text-muted mb-3 d-block"></i>
                 <h5>No rides found</h5>
                 <p class="text-muted mb-0">
-                    Try adjusting your source, destination, or travel date to see more upcoming rides.
+                    Try changing the pickup/drop city, station, or travel date to see more upcoming rides.
                 </p>
             </div>
         </div>
@@ -199,9 +354,14 @@ include __DIR__ . '/includes/header.php';
                                         Your Ride (Cannot Book)
                                     </button>
                                 <?php elseif ($current_user_id > 0): ?>
-                                    <a href="book_ride.php?ride_id=<?php echo e($ride['id']); ?>" class="btn btn-primary w-100 fw-semibold">
-                                        <i class="bi bi-ticket-perforated me-1"></i>Book Now
-                                    </a>
+                                    <div class="d-flex gap-2">
+                                        <a href="book_ride.php?ride_id=<?php echo e($ride['id']); ?>" class="btn btn-primary flex-grow-1 fw-semibold">
+                                            <i class="bi bi-ticket-perforated me-1"></i>Book Now
+                                        </a>
+                                        <a href="book_ride.php?ride_id=<?php echo e($ride['id']); ?>&mode=offer" class="btn btn-outline-warning text-dark fw-semibold">
+                                            Make Offer
+                                        </a>
+                                    </div>
                                 <?php else: ?>
                                     <a href="login.php" class="btn btn-outline-primary w-100 fw-semibold">
                                         Login to Book

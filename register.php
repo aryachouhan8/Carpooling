@@ -22,11 +22,19 @@ $errors = [];
 $name = '';
 $email = '';
 $phone = '';
+$city_id = 0;
+
+// Load cities for registration dropdown
+$c_stmt = mysqli_prepare($conn, 'SELECT id, name, state FROM cities ORDER BY name ASC');
+mysqli_stmt_execute($c_stmt);
+$cities = mysqli_fetch_all(mysqli_stmt_get_result($c_stmt), MYSQLI_ASSOC);
+mysqli_stmt_close($c_stmt);
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $name = trim($_POST['name'] ?? '');
     $email = trim($_POST['email'] ?? '');
     $phone = trim($_POST['phone'] ?? '');
+    $city_id = (int)($_POST['city_id'] ?? 0);
     $password = $_POST['password'] ?? '';
     $confirm_password = $_POST['confirm_password'] ?? '';
 
@@ -39,6 +47,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if (!preg_match('/^[0-9+\-\s]{10,15}$/', $phone)) {
         $errors[] = 'Please enter a valid phone number (10 to 15 digits).';
+    }
+    if ($city_id <= 0) {
+        $errors[] = 'Please select your city.';
+    } else {
+        $city_chk = mysqli_prepare($conn, 'SELECT id FROM cities WHERE id = ? LIMIT 1');
+        mysqli_stmt_bind_param($city_chk, 'i', $city_id);
+        mysqli_stmt_execute($city_chk);
+        if (!mysqli_fetch_assoc(mysqli_stmt_get_result($city_chk))) {
+            $errors[] = 'Selected city is invalid.';
+        }
+        mysqli_stmt_close($city_chk);
     }
     if (strlen($password) < 6) {
         $errors[] = 'Password must be at least 6 characters long.';
@@ -67,9 +86,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $insert_stmt = mysqli_prepare(
             $conn,
-            'INSERT INTO users (name, email, phone, password, role) VALUES (?, ?, ?, ?, ?)'
+            'INSERT INTO users (name, email, phone, password, role, city_id) VALUES (?, ?, ?, ?, ?, ?)'
         );
-        mysqli_stmt_bind_param($insert_stmt, 'sssss', $name, $email, $phone, $hashed_password, $role);
+        mysqli_stmt_bind_param($insert_stmt, 'sssssi', $name, $email, $phone, $hashed_password, $role, $city_id);
 
         if (mysqli_stmt_execute($insert_stmt)) {
             mysqli_stmt_close($insert_stmt);
@@ -123,6 +142,19 @@ include __DIR__ . '/includes/header.php';
                         <label for="phone" class="form-label fw-semibold">Phone Number</label>
                         <input type="text" class="form-control" id="phone" name="phone" value="<?php echo e($phone); ?>" placeholder="e.g. 9876543210" required>
                         <div class="invalid-feedback">Please enter a valid phone number (10-15 digits).</div>
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="city_id" class="form-label fw-semibold">City</label>
+                        <select class="form-select" id="city_id" name="city_id" required>
+                            <option value="">-- Select Your City --</option>
+                            <?php foreach ($cities as $c): ?>
+                                <option value="<?php echo e($c['id']); ?>" <?php echo $city_id === (int)$c['id'] ? 'selected' : ''; ?>>
+                                    <?php echo e($c['name']); ?> (<?php echo e($c['state']); ?>)
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                        <div class="invalid-feedback">Please select your city.</div>
                     </div>
 
                     <div class="mb-3">

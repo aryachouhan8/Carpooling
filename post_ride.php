@@ -1,8 +1,8 @@
 <?php
 /**
  * post_ride.php
- * Allows logged-in users (drivers) to post a new ride.
- * Rejects past dates/times, seats < 1, and price < 1.
+ * Allows logged-in users (drivers) to post a new ride using City & Station dropdowns.
+ * Saves pickup_station_id, drop_station_id, and formatted "Station, City" in source/destination.
  */
 
 require_once __DIR__ . '/config/db.php';
@@ -11,8 +11,16 @@ require_once __DIR__ . '/includes/auth_check.php';
 $page_title = 'Post a Ride';
 $errors = [];
 
-$source = '';
-$destination = '';
+// Load all cities for dropdowns
+$c_stmt = mysqli_prepare($conn, 'SELECT id, name, state FROM cities ORDER BY name ASC');
+mysqli_stmt_execute($c_stmt);
+$cities = mysqli_fetch_all(mysqli_stmt_get_result($c_stmt), MYSQLI_ASSOC);
+mysqli_stmt_close($c_stmt);
+
+$pickup_city_id = !empty($_SESSION['user_city_id']) ? (int)$_SESSION['user_city_id'] : 0;
+$pickup_station_id = 0;
+$drop_city_id = 0;
+$drop_station_id = 0;
 $ride_date = date('Y-m-d');
 $ride_time = '';
 $seats_available = '3';
@@ -20,22 +28,65 @@ $price = '';
 $car_details = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $source = trim($_POST['source'] ?? '');
-    $destination = trim($_POST['destination'] ?? '');
+    $pickup_city_id = (int)($_POST['pickup_city_id'] ?? 0);
+    $pickup_station_id = (int)($_POST['pickup_station_id'] ?? 0);
+    $drop_city_id = (int)($_POST['drop_city_id'] ?? 0);
+    $drop_station_id = (int)($_POST['drop_station_id'] ?? 0);
     $ride_date = trim($_POST['ride_date'] ?? '');
     $ride_time = trim($_POST['ride_time'] ?? '');
     $seats_available = trim($_POST['seats_available'] ?? '');
     $price = trim($_POST['price'] ?? '');
     $car_details = trim($_POST['car_details'] ?? '');
 
-    // Server-side validation
-    if ($source === '') {
-        $errors[] = 'Source location is required.';
+    // Validate pickup city & station IDs in DB
+    $pickup_row = null;
+    if ($pickup_city_id <= 0 || $pickup_station_id <= 0) {
+        $errors[] = 'Please select both pickup city and pickup station.';
+    } else {
+        $ps_stmt = mysqli_prepare(
+            $conn,
+            'SELECT s.id, s.name AS station_name, c.name AS city_name
+             FROM stations s
+             INNER JOIN cities c ON s.city_id = c.id
+             WHERE s.id = ? AND s.city_id = ?
+             LIMIT 1'
+        );
+        mysqli_stmt_bind_param($ps_stmt, 'ii', $pickup_station_id, $pickup_city_id);
+        mysqli_stmt_execute($ps_stmt);
+        $pickup_row = mysqli_fetch_assoc(mysqli_stmt_get_result($ps_stmt));
+        mysqli_stmt_close($ps_stmt);
+
+        if (!$pickup_row) {
+            $errors[] = 'Selected pickup city or station is invalid.';
+        }
     }
-    if ($destination === '') {
-        $errors[] = 'Destination location is required.';
-    } elseif (strcasecmp($source, $destination) === 0) {
-        $errors[] = 'Source and destination cannot be the same.';
+
+    // Validate drop city & station IDs in DB
+    $drop_row = null;
+    if ($drop_city_id <= 0 || $drop_station_id <= 0) {
+        $errors[] = 'Please select both drop city and drop station.';
+    } else {
+        $ds_stmt = mysqli_prepare(
+            $conn,
+            'SELECT s.id, s.name AS station_name, c.name AS city_name
+             FROM stations s
+             INNER JOIN cities c ON s.city_id = c.id
+             WHERE s.id = ? AND s.city_id = ?
+             LIMIT 1'
+        );
+        mysqli_stmt_bind_param($ds_stmt, 'ii', $drop_station_id, $drop_city_id);
+        mysqli_stmt_execute($ds_stmt);
+        $drop_row = mysqli_fetch_assoc(mysqli_stmt_get_result($ds_stmt));
+        mysqli_stmt_close($ds_stmt);
+
+        if (!$drop_row) {
+            $errors[] = 'Selected drop city or station is invalid.';
+        }
+    }
+
+    // Pickup and drop must differ
+    if ($pickup_station_id > 0 && $drop_station_id > 0 && $pickup_station_id === $drop_station_id) {
+        $errors[] = 'Pickup station and drop station must be different.';
     }
 
     $date_obj = DateTime::createFromFormat('Y-m-d', $ride_date);
@@ -57,12 +108,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    // Reject seats < 1
     if (filter_var($seats_available, FILTER_VALIDATE_INT) === false || (int)$seats_available < 1 || (int)$seats_available > 10) {
         $errors[] = 'Seats available must be a whole number between 1 and 10.';
     }
 
-    // Reject price < 1
     if (!is_numeric($price) || (float)$price < 1) {
         $errors[] = 'Price per seat must be at least 1.';
     }
@@ -71,23 +120,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errors[] = 'Please provide valid car details (e.g. model, color, plate number).';
     }
 
-    if (empty($errors)) {
+    if (empty($errors) && $pickup_row && $drop_row) {
         $driver_id = (int)$_SESSION['user_id'];
+        $source = $pickup_row['station_name'] . ', ' . $pickup_row['city_name'];
+        $destination = $drop_row['station_name'] . ', ' . $drop_row['city_name'];
         $seats_int = (int)$seats_available;
         $price_float = (float)$price;
         $formatted_time = $time_obj->format('H:i:s');
 
         $stmt = mysqli_prepare(
             $conn,
-            'INSERT INTO rides (driver_id, source, destination, ride_date, ride_time, seats_available, price, car_details)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO rides (driver_id, source, destination, pickup_station_id, drop_station_id, ride_date, ride_time, seats_available, price, car_details)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         mysqli_stmt_bind_param(
             $stmt,
-            'issssids',
+            'issiissids',
             $driver_id,
             $source,
             $destination,
+            $pickup_station_id,
+            $drop_station_id,
             $ride_date,
             $formatted_time,
             $seats_int,
@@ -110,15 +163,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+// Pre-load stations for currently selected cities (so page renders selected values cleanly)
+$pickup_stations = [];
+if ($pickup_city_id > 0) {
+    $st_stmt = mysqli_prepare($conn, 'SELECT id, name FROM stations WHERE city_id = ? ORDER BY name ASC');
+    mysqli_stmt_bind_param($st_stmt, 'i', $pickup_city_id);
+    mysqli_stmt_execute($st_stmt);
+    $pickup_stations = mysqli_fetch_all(mysqli_stmt_get_result($st_stmt), MYSQLI_ASSOC);
+    mysqli_stmt_close($st_stmt);
+}
+
+$drop_stations = [];
+if ($drop_city_id > 0) {
+    $st_stmt = mysqli_prepare($conn, 'SELECT id, name FROM stations WHERE city_id = ? ORDER BY name ASC');
+    mysqli_stmt_bind_param($st_stmt, 'i', $drop_city_id);
+    mysqli_stmt_execute($st_stmt);
+    $drop_stations = mysqli_fetch_all(mysqli_stmt_get_result($st_stmt), MYSQLI_ASSOC);
+    mysqli_stmt_close($st_stmt);
+}
+
 include __DIR__ . '/includes/header.php';
 ?>
 
 <div class="row justify-content-center">
-    <div class="col-lg-7">
+    <div class="col-lg-8">
         <div class="card shadow-sm">
             <div class="card-body p-4">
                 <h3 class="fw-bold mb-1">Post a Ride</h3>
-                <p class="text-muted small mb-4">Enter your trip details to share empty seats with passengers.</p>
+                <p class="text-muted small mb-4">Select your pickup and drop city/station to share empty seats.</p>
 
                 <?php if (!empty($errors)): ?>
                     <div class="alert alert-danger">
@@ -133,15 +205,61 @@ include __DIR__ . '/includes/header.php';
                 <form id="rideForm" action="post_ride.php" method="POST" novalidate>
                     <div class="row g-3">
                         <div class="col-md-6">
-                            <label for="source" class="form-label fw-semibold">Source</label>
-                            <input type="text" class="form-control" id="source" name="source" value="<?php echo e($source); ?>" placeholder="e.g. Pune Station" required>
-                            <div class="invalid-feedback">Source location is required.</div>
+                            <label for="pickup_city_id" class="form-label fw-semibold">Pickup City</label>
+                            <select class="form-select" id="pickup_city_id" name="pickup_city_id"
+                                    data-station-target="#pickup_station_id" required>
+                                <option value="">-- Select Pickup City --</option>
+                                <?php foreach ($cities as $c): ?>
+                                    <option value="<?php echo e($c['id']); ?>" <?php echo $pickup_city_id === (int)$c['id'] ? 'selected' : ''; ?>>
+                                        <?php echo e($c['name']); ?> (<?php echo e($c['state']); ?>)
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                            <div class="invalid-feedback">Please select a pickup city.</div>
                         </div>
 
                         <div class="col-md-6">
-                            <label for="destination" class="form-label fw-semibold">Destination</label>
-                            <input type="text" class="form-control" id="destination" name="destination" value="<?php echo e($destination); ?>" placeholder="e.g. Hinjewadi Phase 2" required>
-                            <div class="invalid-feedback">Destination location is required.</div>
+                            <label for="pickup_station_id" class="form-label fw-semibold">Pickup Station</label>
+                            <select class="form-select" id="pickup_station_id" name="pickup_station_id"
+                                    data-empty-label="-- Select Pickup Station --"
+                                    <?php echo $pickup_city_id <= 0 ? 'disabled' : ''; ?> required>
+                                <option value="">-- Select Pickup Station --</option>
+                                <?php foreach ($pickup_stations as $st): ?>
+                                    <option value="<?php echo e($st['id']); ?>" <?php echo $pickup_station_id === (int)$st['id'] ? 'selected' : ''; ?>>
+                                        <?php echo e($st['name']); ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                            <div class="invalid-feedback">Please select a pickup station.</div>
+                        </div>
+
+                        <div class="col-md-6">
+                            <label for="drop_city_id" class="form-label fw-semibold">Drop City</label>
+                            <select class="form-select" id="drop_city_id" name="drop_city_id"
+                                    data-station-target="#drop_station_id" required>
+                                <option value="">-- Select Drop City --</option>
+                                <?php foreach ($cities as $c): ?>
+                                    <option value="<?php echo e($c['id']); ?>" <?php echo $drop_city_id === (int)$c['id'] ? 'selected' : ''; ?>>
+                                        <?php echo e($c['name']); ?> (<?php echo e($c['state']); ?>)
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                            <div class="invalid-feedback">Please select a drop city.</div>
+                        </div>
+
+                        <div class="col-md-6">
+                            <label for="drop_station_id" class="form-label fw-semibold">Drop Station</label>
+                            <select class="form-select" id="drop_station_id" name="drop_station_id"
+                                    data-empty-label="-- Select Drop Station --"
+                                    <?php echo $drop_city_id <= 0 ? 'disabled' : ''; ?> required>
+                                <option value="">-- Select Drop Station --</option>
+                                <?php foreach ($drop_stations as $st): ?>
+                                    <option value="<?php echo e($st['id']); ?>" <?php echo $drop_station_id === (int)$st['id'] ? 'selected' : ''; ?>>
+                                        <?php echo e($st['name']); ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </select>
+                            <div class="invalid-feedback">Please select a drop station.</div>
                         </div>
 
                         <div class="col-md-6">

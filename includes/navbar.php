@@ -62,6 +62,11 @@ $is_admin = $is_logged_in && ($user_role === 'admin');
 
             <ul class="navbar-nav ms-auto align-items-lg-center">
                 <?php if ($is_logged_in): ?>
+                    <li class="nav-item me-lg-2 mb-2 mb-lg-0">
+                        <a class="btn btn-outline-light btn-sm" href="<?php echo e($base_url); ?>select_city.php" title="Change Your City">
+                            <i class="bi bi-geo-alt-fill me-1"></i><?php echo e(!empty($_SESSION['user_city_name']) ? $_SESSION['user_city_name'] : 'Set City'); ?>
+                        </a>
+                    </li>
                     <li class="nav-item me-lg-3 text-white-50 small py-2 py-lg-0">
                         <i class="bi bi-person-circle me-1 text-white"></i>
                         <span class="text-white fw-semibold"><?php echo e($_SESSION['user_name'] ?? 'User'); ?></span>

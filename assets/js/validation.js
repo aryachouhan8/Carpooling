@@ -1,6 +1,7 @@
 /**
  * assets/js/validation.js
- * Vanilla JavaScript client-side validation and confirmation prompts.
+ * Vanilla JavaScript client-side validation, confirmation prompts,
+ * and fetch()-based City -> Station cascading dropdowns.
  */
 
 document.addEventListener('DOMContentLoaded', function () {
@@ -20,10 +21,72 @@ document.addEventListener('DOMContentLoaded', function () {
         input.classList.add('is-valid');
     }
 
-    // Clear error highlight as the user types
+    // Clear error highlight as the user edits
     document.querySelectorAll('input, select, textarea').forEach(function (field) {
         field.addEventListener('input', function () {
             field.classList.remove('is-invalid');
+        });
+        field.addEventListener('change', function () {
+            field.classList.remove('is-invalid');
+        });
+    });
+
+    // Dynamic City -> Station dropdown loader using fetch()
+    document.querySelectorAll('select[data-station-target]').forEach(function (citySelect) {
+        citySelect.addEventListener('change', function () {
+            const targetSelector = citySelect.getAttribute('data-station-target');
+            const stationSelect = document.querySelector(targetSelector);
+            if (!stationSelect) return;
+
+            const emptyLabel = stationSelect.getAttribute('data-empty-label') || '-- Select Station --';
+            const cityId = citySelect.value;
+
+            stationSelect.innerHTML = '';
+            const defaultOpt = document.createElement('option');
+            defaultOpt.value = '';
+
+            if (!cityId) {
+                defaultOpt.textContent = emptyLabel;
+                stationSelect.appendChild(defaultOpt);
+                stationSelect.disabled = true;
+                return;
+            }
+
+            defaultOpt.textContent = 'Loading stations...';
+            stationSelect.appendChild(defaultOpt);
+            stationSelect.disabled = true;
+
+            fetch('get_stations.php?city_id=' + encodeURIComponent(cityId))
+                .then(function (response) {
+                    if (!response.ok) {
+                        throw new Error('Failed to load stations');
+                    }
+                    return response.json();
+                })
+                .then(function (stations) {
+                    stationSelect.innerHTML = '';
+                    const firstOpt = document.createElement('option');
+                    firstOpt.value = '';
+                    firstOpt.textContent = emptyLabel;
+                    stationSelect.appendChild(firstOpt);
+
+                    stations.forEach(function (st) {
+                        const opt = document.createElement('option');
+                        opt.value = st.id;
+                        opt.textContent = st.name;
+                        stationSelect.appendChild(opt);
+                    });
+
+                    stationSelect.disabled = false;
+                })
+                .catch(function () {
+                    stationSelect.innerHTML = '';
+                    const errOpt = document.createElement('option');
+                    errOpt.value = '';
+                    errOpt.textContent = 'Error loading stations';
+                    stationSelect.appendChild(errOpt);
+                    stationSelect.disabled = false;
+                });
         });
     });
 
@@ -35,6 +98,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const name = registerForm.querySelector('#name');
             const email = registerForm.querySelector('#email');
             const phone = registerForm.querySelector('#phone');
+            const city = registerForm.querySelector('#city_id');
             const password = registerForm.querySelector('#password');
             const confirmPassword = registerForm.querySelector('#confirm_password');
 
@@ -61,6 +125,13 @@ document.addEventListener('DOMContentLoaded', function () {
                 clearFieldError(phone);
             }
 
+            if (city && !city.value) {
+                setFieldError(city, 'Please select your city.');
+                isValid = false;
+            } else if (city) {
+                clearFieldError(city);
+            }
+
             if (password.value.length < 6) {
                 setFieldError(password, 'Password must be at least 6 characters long.');
                 isValid = false;
@@ -77,6 +148,20 @@ document.addEventListener('DOMContentLoaded', function () {
 
             if (!isValid) {
                 e.preventDefault();
+            }
+        });
+    }
+
+    // Select City Form Validation
+    const cityForm = document.getElementById('cityForm');
+    if (cityForm) {
+        cityForm.addEventListener('submit', function (e) {
+            const city = cityForm.querySelector('#city_id');
+            if (!city.value) {
+                setFieldError(city, 'Please select your city.');
+                e.preventDefault();
+            } else {
+                clearFieldError(city);
             }
         });
     }
@@ -110,34 +195,50 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    // Post / Edit Ride Form Validation
+    // Post / Edit Ride Form Validation (City + Station Dropdowns)
     const rideForm = document.getElementById('rideForm');
     if (rideForm) {
         rideForm.addEventListener('submit', function (e) {
             let isValid = true;
-            const source = rideForm.querySelector('#source');
-            const destination = rideForm.querySelector('#destination');
+            const pickupCity = rideForm.querySelector('#pickup_city_id');
+            const pickupStation = rideForm.querySelector('#pickup_station_id');
+            const dropCity = rideForm.querySelector('#drop_city_id');
+            const dropStation = rideForm.querySelector('#drop_station_id');
             const rideDate = rideForm.querySelector('#ride_date');
             const rideTime = rideForm.querySelector('#ride_time');
             const seats = rideForm.querySelector('#seats_available');
             const price = rideForm.querySelector('#price');
             const carDetails = rideForm.querySelector('#car_details');
 
-            if (!source.value.trim()) {
-                setFieldError(source, 'Source location is required.');
+            if (!pickupCity.value) {
+                setFieldError(pickupCity, 'Please select a pickup city.');
                 isValid = false;
             } else {
-                clearFieldError(source);
+                clearFieldError(pickupCity);
             }
 
-            if (!destination.value.trim()) {
-                setFieldError(destination, 'Destination location is required.');
-                isValid = false;
-            } else if (source.value.trim().toLowerCase() === destination.value.trim().toLowerCase()) {
-                setFieldError(destination, 'Destination must be different from source.');
+            if (!pickupStation.value) {
+                setFieldError(pickupStation, 'Please select a pickup station.');
                 isValid = false;
             } else {
-                clearFieldError(destination);
+                clearFieldError(pickupStation);
+            }
+
+            if (!dropCity.value) {
+                setFieldError(dropCity, 'Please select a drop city.');
+                isValid = false;
+            } else {
+                clearFieldError(dropCity);
+            }
+
+            if (!dropStation.value) {
+                setFieldError(dropStation, 'Please select a drop station.');
+                isValid = false;
+            } else if (pickupStation.value && pickupStation.value === dropStation.value) {
+                setFieldError(dropStation, 'Drop station must be different from pickup station.');
+                isValid = false;
+            } else {
+                clearFieldError(dropStation);
             }
 
             const now = new Date();
@@ -201,19 +302,27 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    // Search Rides Form Validation (at least one field filled)
+    // Search Rides Form Validation (at least one filter chosen)
     const searchForm = document.getElementById('searchForm');
     if (searchForm) {
         searchForm.addEventListener('submit', function (e) {
-            const source = searchForm.querySelector('#source').value.trim();
-            const destination = searchForm.querySelector('#destination').value.trim();
+            const pickupCity = searchForm.querySelector('#pickup_city_id').value;
+            const pickupStation = searchForm.querySelector('#pickup_station_id').value;
+            const dropCity = searchForm.querySelector('#drop_city_id').value;
+            const dropStation = searchForm.querySelector('#drop_station_id').value;
             const rideDate = searchForm.querySelector('#ride_date').value.trim();
             const alertBox = document.getElementById('searchClientError');
 
-            if (source === '' && destination === '' && rideDate === '') {
+            if (!pickupCity && !pickupStation && !dropCity && !dropStation && rideDate === '') {
                 e.preventDefault();
                 if (alertBox) {
-                    alertBox.textContent = 'Please enter at least one search filter (Source, Destination, or Date).';
+                    alertBox.textContent = 'Please select at least one search filter (Pickup, Drop, or Date).';
+                    alertBox.classList.remove('d-none');
+                }
+            } else if (pickupStation && dropStation && pickupStation === dropStation) {
+                e.preventDefault();
+                if (alertBox) {
+                    alertBox.textContent = 'Pickup and drop stations must be different.';
                     alertBox.classList.remove('d-none');
                 }
             } else if (alertBox) {
@@ -252,6 +361,58 @@ document.addEventListener('DOMContentLoaded', function () {
                 e.preventDefault();
             } else {
                 clearFieldError(seatsInput);
+            }
+        });
+    }
+
+    // Make Offer Form Validation + live total preview
+    const offerForm = document.getElementById('offerForm');
+    if (offerForm) {
+        const offerSeats = offerForm.querySelector('#offer_seats');
+        const offerPrice = offerForm.querySelector('#offered_price');
+        const offerTotalEl = document.getElementById('offerTotalCost');
+
+        function updateOfferTotal() {
+            if (!offerTotalEl || !offerSeats || !offerPrice) return;
+            const s = parseInt(offerSeats.value, 10);
+            const p = parseFloat(offerPrice.value);
+            if (!isNaN(s) && s > 0 && !isNaN(p) && p > 0) {
+                offerTotalEl.innerHTML = '&#8377;' + (s * p).toFixed(2);
+            } else {
+                offerTotalEl.innerHTML = '&#8377;0.00';
+            }
+        }
+
+        if (offerSeats) offerSeats.addEventListener('input', updateOfferTotal);
+        if (offerPrice) offerPrice.addEventListener('input', updateOfferTotal);
+
+        offerForm.addEventListener('submit', function (e) {
+            let isValid = true;
+            const maxSeats = parseInt(offerSeats.getAttribute('max') || '1', 10);
+            const requested = parseInt(offerSeats.value, 10);
+            const minOffer = parseFloat(offerPrice.getAttribute('min') || '0');
+            const listedPrice = parseFloat(offerPrice.getAttribute('data-listed-price') || '0');
+            const offered = parseFloat(offerPrice.value);
+
+            if (isNaN(requested) || requested < 1 || requested > maxSeats) {
+                setFieldError(offerSeats, 'Please enter between 1 and ' + maxSeats + ' seat(s).');
+                isValid = false;
+            } else {
+                clearFieldError(offerSeats);
+            }
+
+            if (isNaN(offered) || offered < minOffer || offered >= listedPrice) {
+                setFieldError(
+                    offerPrice,
+                    'Offer must be at least ₹' + minOffer.toFixed(2) + ' and below ₹' + listedPrice.toFixed(2) + '.'
+                );
+                isValid = false;
+            } else {
+                clearFieldError(offerPrice);
+            }
+
+            if (!isValid) {
+                e.preventDefault();
             }
         });
     }

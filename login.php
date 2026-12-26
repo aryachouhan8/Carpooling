@@ -36,7 +36,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (empty($errors)) {
         $stmt = mysqli_prepare(
             $conn,
-            'SELECT id, name, email, password, role FROM users WHERE email = ? LIMIT 1'
+            'SELECT u.id, u.name, u.email, u.password, u.role, u.city_id, c.name AS city_name
+             FROM users u
+             LEFT JOIN cities c ON u.city_id = c.id
+             WHERE u.email = ?
+             LIMIT 1'
         );
         mysqli_stmt_bind_param($stmt, 's', $email);
         mysqli_stmt_execute($stmt);
@@ -51,15 +55,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $_SESSION['user_id'] = (int)$user['id'];
             $_SESSION['user_name'] = $user['name'];
             $_SESSION['user_role'] = $user['role'];
-
-            $_SESSION['flash'] = [
-                'type' => 'success',
-                'message' => 'Welcome back, ' . $user['name'] . '!',
-            ];
+            $_SESSION['user_city_id'] = !empty($user['city_id']) ? (int)$user['city_id'] : null;
+            $_SESSION['user_city_name'] = $user['city_name'] ?? '';
 
             if ($user['role'] === 'admin') {
+                $_SESSION['flash'] = [
+                    'type' => 'success',
+                    'message' => 'Welcome back, ' . $user['name'] . '!',
+                ];
                 header('Location: admin/admin_dashboard.php');
+            } elseif (empty($user['city_id'])) {
+                $_SESSION['flash'] = [
+                    'type' => 'error',
+                    'message' => 'Welcome, ' . $user['name'] . '! Please choose your city to continue.',
+                ];
+                header('Location: select_city.php');
             } else {
+                $_SESSION['flash'] = [
+                    'type' => 'success',
+                    'message' => 'Welcome back, ' . $user['name'] . '!',
+                ];
                 header('Location: dashboard.php');
             }
             exit;
